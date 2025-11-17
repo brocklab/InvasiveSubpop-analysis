@@ -1,0 +1,118 @@
+---
+title: "BarcodeAssignment"
+output: html_document
+date: "2023-06-15"
+---
+
+Lineage assignment
+Uses a snakemake file to make bam files into sam files, pulls the barcodes out through pycashier, then collapses the barcodes and combines the barcodes into one file.
+
+Used this file for the official analysis of the barcode lineages in the single cell sequencing job
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(ggplot2)
+library(MASS)
+library(dplyr)
+library(scales)
+library(rhdf5)
+library(tidyr)
+```
+
+```{r}
+dfCombinedRaw = data.frame()
+
+dfCombinedRaw=read.csv('./data/combinded-clustered-n_umi-counts.csv')
+dfCombinedRaw<-dfCombinedRaw %>% separate_wider_delim(sample, "-", names = c(NA, "sample"))
+head(dfCombinedRaw)
+```
+```{r}
+# Proper cell endings
+dfCombinedRaw<-as.data.frame(dfCombinedRaw)
+dfCombinedRaw$cellProper = ''
+
+samples = c("PT","B2","B3","C3","D2","D3")
+properCellList = list("PT"="1", "B2"="2", "B3"="3", "C3"="4","D2"="5", "D3"="6")
+
+for(sample in samples){
+  dfCombinedRaw[dfCombinedRaw$sample == sample,"cellProper"]=
+    paste(dfCombinedRaw[dfCombinedRaw$sample== sample, "cell"], "-", properCellList[[sample]], sep="")
+}
+
+head(dfCombinedRaw)
+```
+```{r}
+assignLineages = function(dfCombined,thresh){
+#already have number of umis for each cell and lineage so need to group by sample, then by cell, make a totalUMI, find proportion of UMI 
+df = dfCombined %>% group_by(cellProper) %>% mutate(totalUMI= sum(n_umis))
+df = df%>%group_by(cellProper)%>%mutate(propUMI= n_umis/totalUMI)
+origSize = length(unique(df$cellProper))
+# keep those > threshold % 
+dfUMI = subset(df,df$propUMI>thresh)
+# Eliminate duplicates
+dfCommon = dfUMI[!duplicated(dfUMI$cellProper),]
+cellsElim=origSize-length(unique(dfCommon$cellProper))
+cellsElimMessage = paste('Eliminated',origSize-length(unique(dfCommon$cellProper)),'cells')
+print(cellsElimMessage)
+return(list(dfCommon=dfCommon,cellsElim=cellsElim, cellsElimProp=cellsElim/origSize))
+}
+```
+
+
+```{r}
+thresholds = seq(.1,.9,by=0.1)
+cellsElim = numeric(length(thresholds))
+cellsElimProp = numeric(length(thresholds))
+dfCommonList = list()
+c = 1
+for(thresh in thresholds){
+  lineageRes = assignLineages(dfCombinedRaw,thresh)
+  dfCommonList[thresh] = lineageRes$dfCommon
+  cellsElim[c] = lineageRes$cellsElim
+  cellsElimProp[c] = lineageRes$cellsElimProp
+  c = c+1
+}
+
+plot(thresholds,cellsElimProp,type='b',
+     xlab='Threshold',
+     ylab='Proportion of cells removed',
+     main='Cells Removed vs. Threshold')
+```
+```{r}
+lineageResFinal = assignLineages(dfCombinedRaw,0.5)
+dfCommon = lineageResFinal$dfCommon
+```
+
+```{r}
+length(unique(dfCommon$lineage))
+```
+
+```{r}
+# Summarize final cell to lineage assignments
+lineageFreqs = as.data.frame(table(dfCommon$lineage))
+colnames(lineageFreqs) = c('lineage','Freq')
+lineageFreqs = lineageFreqs[order(-lineageFreqs$Freq),]
+row.names(lineageFreqs) = NULL
+ggplot(lineageFreqs,aes(x=reorder(lineage,Freq),y=Freq))+
+  geom_col()+
+  theme_minimal()+
+  theme(
+  # Hide panel borders and remove grid lines
+  panel.border = element_blank(),
+  panel.grid.major = element_blank(),
+  panel.grid.minor = element_blank(),
+  # Change axis line
+  axis.line = element_line(colour = "black"),
+    axis.text.x=element_blank(),axis.ticks.x=element_blank())+
+  labs(x="Barcode",title='Final Lineage Assignment Frequencies')
+```
+```{r}
+#select columns needed for assigning the lineages (sample, cell proper, lineage)
+dfLineages<-dfCommon%>%select(sample,cellProper,lineage)
+```
+
+
+```{r}
+write.csv(dfLineages, file = "../data/assignedLineages.cvs")
+```
+

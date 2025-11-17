@@ -1,0 +1,1172 @@
+---
+title: "inhibit_barcodes_v4"
+author: "CDS"
+date: "2025-08-08"
+output: html_document
+---
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(dplyr)
+library(tidyverse)
+library(ggthemes)
+library(ggpubr)
+library(ggplot2)
+library(gtools)
+library(reshape2)
+library(corrplot)
+library(lsa)
+library(ggsci)
+library(RColorBrewer)
+library(purrr)
+library(boot)
+library(pheatmap)
+library(forcats)
+library(broom)
+library(scales)
+```
+
+```{r}
+#Barcodes of interest from scRNAseq analysis
+#Mega cluster 1
+# 'TGAGCTCAGGAGGTGCACGA': A
+# 'TGTCGTCGGCGTAGCCAACC': D
+# 'AAATGCAGTTAATCCAAAGG': F
+# 'CAAGTACGGTGGACGAGTCA': J
+# 'GTATGAACAGGCGCGAGTTG': H
+
+#Mega Cluster 2
+# 'TTCATTATGTCGGTCAGTCG' #B
+# 'GAGATATAAATGGACCTTGG' #C
+# 'CCTTTTCATTTTATCATAAA' #E
+# 'GGGGGCTCAACTTGTAACAG' #G
+# 'TTCTGAACTGATATACCTAA' #K
+# 'TTAGTTGCATGTTGGGTGTT' #N
+
+
+target_barcodes1<-c('TGAGCTCAGGAGGTGCACGA','TGTCGTCGGCGTAGCCAACC','AAATGCAGTTAATCCAAAGG',
+                     'CAAGTACGGTGGACGAGTCA','GTATGAACAGGCGCGAGTTG')
+
+target_barcodes2<-c('TTCATTATGTCGGTCAGTCG','GAGATATAAATGGACCTTGG', 'CCTTTTCATTTTATCATAAA',
+                    'GGGGGCTCAACTTGTAACAG','TTCTGAACTGATATACCTAA','TTAGTTGCATGTTGGGTGTT')
+
+set1_df <- tibble(sequence = target_barcodes1) %>% mutate(set = "Mega1")
+set2_df <- tibble(sequence = target_barcodes2) %>% mutate(set = "Mega2")
+
+#Barcodes of interest from inhibition treatments
+set3_df<-read_csv("Rac_top_sequences.csv")%>% mutate(set = "Rac1")
+set4_df<-read_csv("Rhoa_top_sequences.csv")%>% mutate(set = "RhoA")
+set5_df<-read_csv("Cldn_top_sequences.csv")%>% mutate(set = "CLDN7")
+set6_df<- read_csv("Krt_top_sequences.csv")%>% mutate(set = "KRT13")
+
+all_targets_df <- bind_rows(set1_df, set2_df, set3_df, set4_df, set5_df, set6_df) %>%
+  mutate(set = factor(set, levels = c("Mega1", "Mega2", "Rac1", "RhoA", "KRT13", "CLDN7"))) %>%
+  group_by(set) %>%
+  arrange(sequence, .by_group = TRUE) %>%
+  ungroup()
+
+treatment_targets<-bind_rows(set3_df, set4_df, set5_df, set6_df) %>%
+  mutate(set = factor(set, levels = c("Rac1", "RhoA", "KRT13", "CLDN7"))) %>%
+  group_by(set) %>%
+  arrange(sequence, .by_group = TRUE) %>%
+  ungroup()
+
+og_targets<- bind_rows(set1_df,set2_df)
+```
+
+```{r}
+# Import barcoded inhibited subpopulation HCC1806 populations
+barcoded_inhibit <- read_tsv('./combined.tsv')
+
+# Import barcoded HCC1806 IV populations
+barcoded_IV <- read_tsv('/stor/work/Brock/Caro/barcoded-hcc1806-analysis/targeted/HCC1806-IV/combined.tsv')
+
+# Rename samples
+barcoded_IV$sample[barcoded_IV$sample=='HCC1806-IVB2'] = 'Inv-1'
+barcoded_IV$sample[barcoded_IV$sample=='HCC1806-IVB3'] = 'Inv-2'
+barcoded_IV$sample[barcoded_IV$sample=='HCC1806-IVC3'] = 'Inv-3'
+barcoded_IV$sample[barcoded_IV$sample=='HCC1806-IVD2'] = 'Inv-4'
+barcoded_IV$sample[barcoded_IV$sample=='HCC1806-IVD3'] = 'Inv-5'
+  
+# Import barcoded PT population
+barcoded_pt <- read_tsv("/stor/work/Brock/Caro/barcoded-hcc1806-analysis/targeted/HCC1806-PT/outs/CD7.q30.barcodes.r3d1.min100_off1.tsv", col_names=FALSE)
+colnames(barcoded_pt)<-c("sequence","count")
+barcoded_pt<-barcoded_pt%>%mutate(sample= "PT")
+```
+
+
+```{r}
+barcode_df<-bind_rows(barcoded_pt,barcoded_IV,barcoded_inhibit)
+```
+
+
+```{r, warning=FALSE}
+#We are shifting the format of the barcode information to a long style where the lineages are as rows and the samples are as the columns
+allSamples = unique(barcode_df$sample)
+bcSampleList = list()
+
+for(sample in allSamples){
+  bcSample = barcode_df[barcode_df$sample==sample,]
+  bcSample = bcSample[c('sequence', 'count')]
+  colnames(bcSample) = c('BC', 'Count')
+  bcSampleList[[sample]] = bcSample
+}
+
+#df_Full contains all the barcodes and NA's are turned to 0
+df_Full = Reduce(function(x,y) merge(x,y, by="BC", all=TRUE), bcSampleList)
+rownames(df_Full) = df_Full$BC
+colnames(df_Full) = c('BC', allSamples)
+df_Full[is.na(df_Full)] = 0
+df_Full$BC = NULL
+```
+
+```{r}
+#Taking out barcodes in ALL samples where they aren't 0.01 percent of the population
+
+df_per=apply(df_Full,2,function(x) x/sum(x)*100) #find percent abundance for all barcodes in a sample
+max_per=apply(df_per,1,max) #find the max percent of each barcode
+
+max_per_threshold=max_per[max_per>=0.01]  #determine which barcodes are greater than threshold
+bcKeep=names(max_per_threshold)
+
+ctrl_Full=df_Full[rownames(df_Full) %in% bcKeep,] #remove low percent barcodes
+```
+
+```{r}
+#Create full abundance datset with all samples
+Full_t<-t(ctrl_Full)
+Full_t<- as.data.frame(Full_t)
+Full_t<- tibble::rownames_to_column(Full_t, "sample")
+
+controls_Full<- Full_t %>% pivot_longer(!sample, names_to = "sequence", values_to = "count")
+
+controls_Fullabun<- controls_Full %>% group_by(sample)%>% mutate(Abundance= count/sum(count))%>% mutate(Abundance_per= Abundance*100)
+
+```
+
+```{r}
+controls_Fullabun<-controls_Fullabun%>%
+  mutate(condition = case_when(
+      str_detect(sample, "HCC1806") ~ "Parental",
+      str_detect(sample, "PT") ~ "Parental",
+      str_detect(sample, "Inv-") ~ "Inv",
+      TRUE ~ str_replace(sample, "-pre|-\\d+$", "")),
+    timepoint = case_when(
+      str_detect(sample, "HCC1806") ~ "parental",
+      str_detect(sample, "PT") ~ "parental",
+      str_detect(sample, "Inv-") ~ "inv",
+      str_detect(sample, "-pre") ~ "pre",
+      TRUE ~ "post"))
+```
+
+```{r}
+# Pivot to wide format: rows = barcodes, columns = samples
+wide_counts<- controls_Full %>%
+  pivot_wider(names_from = sample, values_from = count, values_fill = 0) %>%
+  column_to_rownames(var="sequence")
+
+# Compute Pearson correlation
+cor_matrix <- cor(wide_counts, method = "pearson")
+
+# View it
+pheatmap(
+  cor_matrix,
+  main = "Sample Correlation (Pearson)",
+  cluster_rows = TRUE,
+  cluster_cols = TRUE,
+  display_numbers = FALSE,      
+  fontsize = 8,                 
+  fontsize_row = 8,
+  fontsize_col = 8
+)
+```
+
+
+```{r}
+#Cosine Similarity
+sample_order <- c(
+  "Inv-1","Inv-2","Inv-3","Inv-4","Inv-5",
+  "Rac1-1","Rac1-2","Rac1-3",
+  "RhoA-1","RhoA-2","RhoA-3",
+  "KRT13-1","KRT13-2","KRT13-3",
+  "CLDN7-1","CLDN7-2","CLDN7-3")
+
+cos_df<- controls_Full %>%
+  filter(sample %in% sample_order)%>%
+  pivot_wider(names_from = sample, values_from = count, values_fill = 0) %>%
+  arrange(sample) %>% 
+  remove_rownames %>% 
+  column_to_rownames(var="sequence")
+
+cos_mat<-as.matrix(cos_df)
+cosIV_PT<-cosine(cos_mat)
+
+
+rename_map <- c(
+  "Inv-1"="Inv-1","Inv-2"="Inv-2","Inv-3"="Inv-3",
+  "Inv-4"="Inv-4","Inv-5"="Inv-5",
+  "Rac1-1"="NSC23766-1","Rac1-2"="NSC23766-2","Rac1-3"="NSC23766-3",
+  "RhoA-1"="Rhosin-1","RhoA-2"="Rhosin-2","RhoA-3"="Rhosin-3",
+  "KRT13-1"="siKRT13-1","KRT13-2"="siKRT13-2","KRT13-3"="siKRT13-3",
+  "CLDN7-1"="siCLDN7-1","CLDN7-2"="siCLDN7-2","CLDN7-3"="siCLDN7-3")
+
+CosMelt_IV_PT<- melt(cosIV_PT)
+
+CosMelt_IV_PT$Var1 <- factor(CosMelt_IV_PT$Var1, levels = sample_order, labels = rename_map[sample_order])
+CosMelt_IV_PT$Var2 <- factor(CosMelt_IV_PT$Var2, levels = sample_order, labels = rename_map[sample_order])
+CosPlot<-ggplot(data = CosMelt_IV_PT, aes(Var1, Var2, fill = value))+
+  geom_tile() +
+  scale_fill_distiller(palette = "OrRd",direction = 1, name="Cosine Similarity \nValue")+
+  theme_void()+ 
+  theme(axis.text.x = element_text(angle=90,vjust = 0.5, hjust = 1, size=8), 
+        axis.text.y = element_text(vjust = .5, hjust = 1, size=8))+
+  coord_fixed()+
+  geom_text(aes(label = sprintf("%0.1f", value)), color = "black", size = 2)+
+  ylab("")+
+  xlab("")
+
+CosPlot
+#ggsave(file="inhib_CosPlot_v.png", width=7, height=4, dpi=700)
+```
+
+```{r}
+# Group sizes
+sizes <- c(Inv=5, Treatments=12)
+
+# Boundaries between groups
+cuts <- cumsum(sizes)[-length(sizes)] + 0.5
+
+# Melt matrix and set factor order/labels
+CosMelt_IV_PT <- melt(cosIV_PT)
+CosMelt_IV_PT$Var1 <- factor(CosMelt_IV_PT$Var1,
+                             levels = sample_order,
+                             labels = rename_map[sample_order])
+CosMelt_IV_PT$Var2 <- factor(CosMelt_IV_PT$Var2,
+                             levels = sample_order,
+                             labels = rename_map[sample_order])
+
+# Adjustable separator thickness
+sep_size <- 2
+
+CosPlot <- ggplot(CosMelt_IV_PT, aes(Var1, Var2, fill = value)) +
+  geom_tile() +
+  geom_text(aes(label = sprintf("%0.1f", value)), size = 2, color = "black") +
+  scale_fill_distiller(palette = "OrRd", direction = 1,
+                       name = "Cosine Similarity\nValue") +
+  coord_fixed() +
+  # thin separators between groups
+  geom_vline(xintercept = cuts, color = "white", linewidth = sep_size) +
+  geom_hline(yintercept = cuts, color = "white", linewidth = sep_size) +
+  theme_void() +
+  theme(
+    axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1, size = 8),
+    axis.text.y = element_text(vjust = 0.5, hjust = 1, size = 8)) +
+  xlab("") + ylab("")
+
+CosPlot
+ggsave(file="inhib_CosPlot_v4.png", width=7, height=4, dpi=700)
+```
+
+
+```{r}
+keep_y <- c("Inv-1","Inv-2","Inv-3","Inv-4","Inv-5")
+CosMelt_IV_PT_sub <- CosMelt_IV_PT %>% filter(Var2 %in% keep_y)
+
+CosPlot_sub<-ggplot(data = CosMelt_IV_PT_sub, aes(Var1, Var2, fill = value))+
+  geom_tile() +
+  scale_fill_distiller(palette = "OrRd",direction = 1, name="Cosine Similarity \nValue")+
+  theme_void()+ 
+  theme(axis.text.x = element_text(angle=90,vjust = 0.5, hjust = 1, size=10), 
+        axis.text.y = element_text(vjust = .5, hjust = 1, size=10))+
+  coord_fixed()+
+  geom_text(aes(label = sprintf("%0.2f", value)), color = "black", size = 2)+
+  ylab("")+
+  xlab("")+
+  scale_x_discrete(labels=c('KRT13-1'="siKRT13-1",
+                            'KRT13-2'="siKRT13-2",'KRT13-3'="siKRT13-3",
+                            'RhoA-1'="Rhosin-1",'RhoA-2'="Rhosin-2",
+                            'RhoA-3'="Rhosin-3",
+                            "CLDN7-1"="siCLDN7-1","CLDN7-2"="siCLDN7-2",
+                            "CLDN7-3"="siCLDN7-3",
+                            "Rac1-1"="NSC23766-1","Rac1-2"="NSC23766-2",
+                            "Rac1-3"="NSC23766-3"))
+
+CosPlot_sub
+ggsave(file="inhib_CosPlot_sub.png", width=7, height=4, dpi=300)
+
+```
+
+
+```{r}
+parental_pops<-controls_Fullabun%>%filter(condition=="Parental")
+
+parental_pops %>% ggplot(aes(x=sample, 
+             y=Abundance_per, 
+             fill=as.factor(sequence))) +
+  geom_bar(stat = "identity", color='black', linewidth=0.1)+
+  labs(x="", y='Percent Abundance')+
+  theme_classic()+
+  theme(legend.position = 'none',
+        axis.text.x=element_text(size=10, angle=45, vjust=1, hjust=1 ))
+```
+
+```{r}
+inv_samples<- paste0("Inv-", 1:5)
+invasive_set <- controls_Fullabun %>%
+  filter(sample %in% inv_samples,
+         count >0) %>%
+  distinct(sequence) %>%
+  pull(sequence)
+invasive_set<-unique(invasive_set)
+
+message("Total unique barcodes in invasive reference: ", length(invasive_set))
+
+
+same_IVpops<- controls_Full%>%filter(sample %in%inv_samples)%>%
+  pivot_wider(names_from = sequence, values_from = count, values_fill = 0) %>%arrange(sample)
+
+same_IVpops<-as.data.frame(same_IVpops)
+rownames(same_IVpops)=same_IVpops$sample
+same_IVpops<-same_IVpops[-1]
+
+same_IVpops[same_IVpops > 0]<- 1
+sameIVdf <- data.frame(Samples = row.names(same_IVpops), same_IVpops)
+
+sameIVdf<- sameIVdf%>%pivot_longer(!Samples, names_to = "Seq", values_to = "Counts")%>% group_by(Samples)%>% mutate(Per_Abund=Counts/sum(Counts))%>% ungroup()%>%group_by(Seq)%>%mutate(SharedRep= sum(Counts)-1)
+
+sameIVdf$SharedRep<-factor(sameIVdf$SharedRep, levels = c("4","3","2","1","0"))
+sameIVdf<-na.omit(sameIVdf)
+
+sharedBC_iv<-sameIVdf%>%filter(SharedRep==4)%>%distinct(Seq)%>%pull()
+```
+
+
+```{r}
+inhib_conds <- c("KRT13", "CLDN7", "Rac1", "RhoA") 
+
+inhib_df <- controls_Fullabun %>%
+  filter(timepoint=="post",
+         condition %in% inhib_conds,
+         count >0)%>%
+  transmute(condition, sample, sequence = as.character(sequence)) %>%
+  distinct()
+
+inhib_df <- inhib_df %>%
+  mutate(rep = suppressWarnings(as.integer(sub("^.*-(\\d+)$", "\\1", sample))))
+
+overlap_by_rep <- inhib_df %>%
+  group_by(condition, sample, rep) %>%
+  summarise(
+    total_barcodes  = n_distinct(sequence),
+    shared_invasive = n_distinct(sequence[sequence %in% invasive_set]),
+    .groups = "drop") %>%
+  mutate(
+    not_shared = total_barcodes - shared_invasive,
+    pct_shared = 100 * shared_invasive / pmax(total_barcodes, 1),
+    pct_notshared = 100 - pct_shared)
+
+plot_df <- overlap_by_rep %>%
+  select(condition, sample, rep, pct_shared, pct_notshared) %>%
+  pivot_longer(starts_with("pct_"), names_to = "class", values_to = "percent") %>%
+  mutate(class = recode(class,
+                        pct_shared = "Shared with invasive",
+                        pct_notshared = "Not shared"),
+    condition = factor(condition, levels = inhib_conds),
+    sample = forcats::fct_inorder(sample),
+    class= factor(class, levels = c("Not shared", "Shared with invasive")))
+
+
+```
+
+```{r}
+cond_labels<- c(
+  KRT13= "siKRT13",
+  CLDN7= "siCLDN7",
+  Rac1= "NSC23766",
+  RhoA= "Rhosin")
+
+ggplot(plot_df, aes(x = sample, y = percent, fill = class)) +
+  geom_col(width = 0.75, color = "white", linewidth = 0.3) +
+  scale_y_continuous(expand = c(0,0), limits = c(0, 100)) +
+  scale_fill_manual(values = c("Not shared" = "#F5CBA7", "Shared with invasive" = "#E67E22")) +
+  facet_grid(. ~ condition, 
+             scales = "free_x", 
+             space = "free_x",
+             labeller= labeller(condition=as_labeller(cond_labels))) +
+  labs(
+    x ="",
+    y = "Percent of Total Unique Barcodes",
+    fill = "") +
+  theme_classic(base_size = 12) +
+  theme(
+    panel.grid.major.x = element_blank(),
+    panel.grid.minor   = element_blank(),
+    axis.text.x  = element_blank(),
+    axis.ticks.x = element_blank(),
+    legend.position    = "right")
+ggsave(file="inhib_sharedBC_unique.png", width=7, height=4, dpi=700)
+```
+
+```{r}
+abun_df <- controls_Fullabun %>%
+  filter(timepoint == "post",
+         condition %in% inhib_conds,
+         count > 0) %>%
+  mutate(class = if_else(sequence %in% sharedBC_iv,
+                         "Shared with invasive", "Not shared")) %>%
+  group_by(condition, sample) %>%
+  mutate(sample_total = sum(Abundance, na.rm = TRUE)) %>%
+  group_by(condition, sample, class, sample_total) %>%
+  summarise(val = sum(Abundance, na.rm = TRUE), .groups = "drop") %>%
+  mutate(
+    percent = if_else(sample_total > 0, 100 * val / sample_total, 0),
+    percent = pmin(pmax(percent, 0), 100)) %>%
+  mutate(
+    condition = factor(condition, levels = inhib_conds),
+    sample    = fct_inorder(sample),
+    class     = factor(class, levels = c("Not shared", "Shared with invasive")))
+
+
+ggplot(abun_df, aes(x = sample, y = percent, fill = class)) +
+  geom_col(width = 0.75, color = "white", linewidth = 0.3) +
+  scale_y_continuous(expand = c(0,0), limits = c(0, 100)) +
+  scale_fill_manual(values = c("Not shared" = "#F5CBA7",
+                               "Shared with invasive" = "#E67E22")) +
+  facet_grid(. ~ condition, 
+             scales = "free_x", 
+             space = "free_x",
+             labeller= labeller(condition=as_labeller(cond_labels))) +
+  labs(x = NULL,
+       y = "Percent of Total Abundance",
+       fill = "") +
+  theme_classic(base_size = 12) +
+  theme(
+    panel.grid.major.x = element_blank(),
+    panel.grid.minor   = element_blank(),
+    axis.text.x  = element_blank(),
+    axis.ticks.x = element_blank(),
+    legend.position    = "right")
+ggsave(file="inhib_sharedBC_abun.png", width=7, height=4, dpi=700)
+```
+
+
+
+
+
+```{r}
+target_df <- inner_join(
+  controls_Fullabun, all_targets_df,
+  by = "sequence",
+  relationship = "many-to-many") %>%
+  mutate(Abundance_per = as.numeric(Abundance_per))
+
+sample_order <- c("PT", "HCC1806p19", "HCC1806p20",
+                  "Inv-1","Inv-2","Inv-3","Inv-4","Inv-5",
+                  "Neg-pre","Neg-1","Neg-2","Neg-3",
+                  "Rac1-pre","Rac1-1","Rac1-2","Rac1-3",
+                  "RhoA-pre","RhoA-1","RhoA-2","RhoA-3",
+                  "KRT13-pre","KRT13-1","KRT13-2","KRT13-3",
+                  "CLDN7-pre","CLDN7-1","CLDN7-2","CLDN7-3")
+
+heatmap_df <- target_df %>%
+  select(sequence, set, sample, Abundance_per) %>%
+  mutate(seq_id = paste(set, sequence, sep = "_")) %>%
+  pivot_wider(names_from = sample, values_from = Abundance_per, values_fill = 0) %>%
+  arrange(set, sequence) %>%
+  column_to_rownames(var = "seq_id")
+
+heatmap_df <- heatmap_df[, sample_order, drop = FALSE]
+
+heatmap_mat <- heatmap_df %>%
+  select(where(is.numeric)) %>%
+  as.matrix()
+
+rownames(heatmap_mat) <- rownames(heatmap_df)
+
+row_anno <- data.frame(Set = sapply(strsplit(rownames(heatmap_mat), "_"), `[`, 1))
+rownames(row_anno) <- rownames(heatmap_mat)
+
+set_colors <- brewer.pal(length(unique(row_anno$Set)), "Set3")
+names(set_colors) <- unique(row_anno$Set)
+ann_colors <- list(Set = set_colors)
+
+heatmap_mat <- heatmap_mat[apply(heatmap_mat, 1, var) != 0, ]
+row_anno <- row_anno[rownames(heatmap_mat), , drop = FALSE]
+
+pheatmap(
+  heatmap_mat,
+  cluster_rows = FALSE,
+  cluster_cols = FALSE,
+  annotation_row = row_anno,
+  annotation_colors = ann_colors,
+  show_rownames = FALSE,
+  fontsize_row = 8,
+  main = "Percent Abundance of Target Barcodes")
+
+```
+
+
+
+```{r}
+shannon_df <- controls_Fullabun %>%
+  filter(count > 0) %>%  # keep only positive counts
+  group_by(sample, timepoint) %>%
+  summarise(
+    SI = -sum(Abundance * log(Abundance)),
+    EV = SI / log(n()),
+    .groups = "drop")
+
+shannon_df%>%ggplot(aes(x=factor(timepoint, level=c('parental', 'inv','pre','post')),y=SI, fill=sample))+ 
+  geom_dotplot(binaxis='y', stackdir='center', position = position_dodge(width = 0.9), show.legend = FALSE)+
+  labs(x="", y='Shannon')+ 
+  theme_classic()+
+  theme(axis.text.x = element_text( size=10),
+        axis.text.y = element_text(size=10),
+        axis.title.y= element_text(size=11))
+
+shannon_df%>%ggplot(aes(x=factor(timepoint, level=c('parental', 'inv','pre','post')),y=EV, fill=sample))+ 
+  geom_dotplot(binaxis='y', stackdir='center', position = position_dodge(width = 0.9), show.legend = FALSE)+
+  labs(x="", y='Shannon')+ 
+  theme_classic()+
+  theme(axis.text.x = element_text( size=10),
+        axis.text.y = element_text(size=10),
+        axis.title.y= element_text(size=11))
+```
+
+
+```{r}
+## Looking at change in mega1, mega2 in all groups
+treatment_df<-controls_Fullabun%>%filter(sample %in% c("Inv-1","Inv-2","Inv-3","Inv-4","Inv-5",
+                  "Neg-1","Neg-2","Neg-3",
+                  "Rac1-1","Rac1-2","Rac1-3",
+                  "RhoA-1","RhoA-2","RhoA-3",
+                  "KRT13-1","KRT13-2","KRT13-3",
+                  "CLDN7-1","CLDN7-2","CLDN7-3"))
+treatment_df <- treatment_df %>%
+  mutate(mega_cluster = case_when(
+    sequence %in% target_barcodes1 ~ "Mega1",
+    sequence %in% target_barcodes2 ~ "Mega2",
+    TRUE ~ "Other"))
+
+cluster_props <- treatment_df %>%
+  group_by(condition, sample, mega_cluster) %>%
+  summarise(cluster_reads = sum(count), .groups = "drop_last") %>%
+  mutate(total_reads = sum(cluster_reads),
+         proportion = cluster_reads / total_reads) %>%
+  ungroup()
+
+cluster_summary <- cluster_props %>%
+  group_by(condition, mega_cluster) %>%
+  summarise(mean_prop = mean(proportion),
+            sem_prop  = sd(proportion) / sqrt(n()),
+            .groups = "drop")
+
+
+treat_order <- c("Inv", "Rac1", "RhoA", 
+                 "Neg", "CLDN7", "KRT13")
+control_map <- c(
+  "Rac1"  = "Inv",
+  "RhoA"  = "Inv",
+  "CLDN7" = "Neg",
+  "KRT13" = "Neg")
+
+fisher_results <- list()
+
+for (tr in setdiff(treat_order, c("Inv", "Neg"))) {
+  ctrl <- control_map[[tr]]
+  for (mc in c("Mega1", "Mega2")) {
+    a <- sum(treatment_df$count[treatment_df$condition == tr & treatment_df$mega_cluster == mc])
+    b <- sum(treatment_df$count[treatment_df$condition == tr & treatment_df$mega_cluster != mc])
+    c <- sum(treatment_df$count[treatment_df$condition == ctrl & treatment_df$mega_cluster == mc])
+    d <- sum(treatment_df$count[treatment_df$condition == ctrl & treatment_df$mega_cluster != mc])
+    mat <- matrix(c(a, b, c, d), nrow = 2)
+    ft <- fisher.test(mat)
+    
+    direction <- if (is.nan(ft$estimate) || ft$estimate == 1) {
+      "No change"} 
+    else if (ft$estimate > 1) {
+      "Increase"} 
+    else {
+      "Decrease"}
+    
+    sig <- case_when(
+      ft$p.value <= 0.001 ~ "***",
+      ft$p.value <= 0.01  ~ "**",
+      ft$p.value <= 0.05  ~ "*",
+      TRUE ~ "")
+    
+    arrow <- case_when(
+      direction == "Increase" ~ "↑",
+      direction == "Decrease" ~ "↓",
+      TRUE ~ "")
+     
+    fisher_results[[length(fisher_results) + 1]] <- data.frame(
+      condition = tr,
+      mega_cluster = mc,
+      p_value = ft$p.value,
+      odds_ratio = ft$estimate,
+      direction = direction,
+      sig_label = paste0(sig, arrow))
+
+  }
+}
+
+```
+
+
+```{r}
+fisher_df <- do.call(rbind, fisher_results)
+cluster_summary <- cluster_summary %>%
+  left_join(fisher_df %>% select(condition, mega_cluster, sig_label),
+            by = c("condition", "mega_cluster"))
+
+
+# Add a grouping variable for facet spacing
+cluster_summary <- cluster_summary %>%
+  mutate(control_group = case_when(
+    condition %in% c("Inv", "Rac1", "RhoA") ~ "Rac1/RhoA",
+    condition %in% c("Neg", "CLDN7", "KRT13")   ~ "CLDN7/KRT13"))
+
+cluster_summary$condition <- factor(cluster_summary$condition, levels = treat_order)
+```
+
+```{r}
+stack_order <- c("Other", "Mega2", "Mega1")  # bottom, middle, top
+cluster_summary <- cluster_summary %>%
+  mutate(mega_cluster = factor(mega_cluster, levels = stack_order))
+
+cluster_summary <- cluster_summary %>%
+  group_by(control_group, condition) %>%
+  arrange(mega_cluster, .by_group = TRUE) %>%
+  mutate(
+    ymin = cumsum(lag(mean_prop, default = 0)),
+    ymax = ymin + mean_prop,
+    ymid = (ymin + ymax)/2) %>%
+  ungroup()
+
+ggplot(cluster_summary, aes(x = condition, y = mean_prop, fill = mega_cluster)) +
+  geom_col(color = "black", position = position_stack(reverse = TRUE)) +
+  geom_text(
+    data = dplyr::filter(cluster_summary, mega_cluster %in% c("Mega1","Mega2") & !is.na(sig_label) & sig_label != ""),
+    aes(y = ymid, 
+        label = sig_label),
+    size = 5, na.rm = TRUE) +
+  scale_fill_manual(breaks = stack_order,
+                    values = c("Other" = "#999999", "Mega2" = "#8C30BF", "Mega1" = "#14A625")) +
+  scale_y_continuous(labels = scales::percent_format(accuracy = 1)) +
+  labs(x = "", 
+       y = "Proportion of invasive output", fill = "MegaCluster",
+       title = "Change in MegaCluster abundance across inhibitors") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1),
+        panel.spacing.x = unit(1, "lines")) +
+  facet_grid(. ~ control_group, scales = "free_x", space = "free_x")
+```
+
+
+```{r}
+control_df <- treatment_df %>%
+  filter(condition %in% c("Neg", "Inv")) %>%
+  group_by(condition, mega_cluster, sequence) %>%
+  summarise(control_max = mean(Abundance_per, na.rm = TRUE),
+            control_count = sum(count, na.rm = TRUE),
+            .groups = "drop")
+
+
+treatment_summary <- treatment_df %>%
+  filter(!condition %in% c("Neg", "Inv")) %>%
+  group_by(condition, mega_cluster, sequence) %>%
+  summarise(treat_mean = mean(Abundance_per, na.rm = TRUE),
+            treat_count = sum(count, na.rm = TRUE),
+            .groups = "drop")
+
+
+paired_df <- bind_rows(treatment_summary %>%
+                         filter(condition %in% c("CLDN7", "KRT13")) %>%
+                         left_join(control_df %>% filter(condition == "Neg"),
+                                   by = c("mega_cluster", "sequence")),
+                       treatment_summary %>%
+                         filter(condition %in% c("Rac1", "RhoA")) %>%
+                         left_join(control_df %>% filter(condition == "Inv"),
+                                   by = c("mega_cluster", "sequence")))
+names(paired_df)[names(paired_df) == "condition.x"]  <- "treatment_cond"
+names(paired_df)[names(paired_df) == "condition.y"]  <- "control_cond"
+
+#composition
+composition_df <- paired_df %>%
+  group_by(treatment_cond, mega_cluster) %>%
+  summarise(Treatment = sum(treat_mean, na.rm = TRUE),
+            Control   = sum(control_max, na.rm = TRUE),
+            .groups = "drop") %>%
+  pivot_longer(cols = c(Treatment, Control),
+               names_to = "group", values_to = "yval") %>%
+  mutate(view = "Composition (%)")
+
+# raw counts
+absolute_df <- paired_df %>%
+  group_by(treatment_cond, mega_cluster) %>%
+  summarise(Treatment = sum(treat_count, na.rm = TRUE),
+            Control   = sum(control_count, na.rm = TRUE),
+            .groups = "drop") %>%
+  pivot_longer(cols = c(Treatment, Control),
+               names_to = "group", values_to = "yval") %>%
+  mutate(view = "Absolute counts")
+
+
+plot_df <- bind_rows(composition_df, absolute_df)
+```
+
+
+```{r}
+#Fisher's exact test
+treat_order <- c("Inv", "Rac1", "RhoA", "Neg", "CLDN7", "KRT13")
+control_map <- c(
+  "Rac1"  = "Inv",
+  "RhoA"  = "Inv",
+  "CLDN7" = "Neg",
+  "KRT13" = "Neg")
+
+fisher_results <- list()
+
+for (tr in setdiff(treat_order, c("Inv", "Neg"))) {
+  ctrl <- control_map[[tr]]
+  for (mc in c("Mega1", "Mega2")) {
+    
+    # counts
+    a <- sum(treatment_df$count[treatment_df$condition == tr & treatment_df$mega_cluster == mc])
+    b <- sum(treatment_df$count[treatment_df$condition == tr & treatment_df$mega_cluster != mc])
+    c <- sum(treatment_df$count[treatment_df$condition == ctrl & treatment_df$mega_cluster == mc])
+    d <- sum(treatment_df$count[treatment_df$condition == ctrl & treatment_df$mega_cluster != mc])
+    
+    mat <- matrix(c(a, b, c, d), nrow = 2, byrow = TRUE)
+    ft <- fisher.test(mat)
+    
+    # direction
+    direction <- if (is.nan(ft$estimate) || ft$estimate == 1) {
+      "No change"} 
+    else if (ft$estimate > 1) {
+      "Increase"} 
+    else {
+      "Decrease"}
+    
+    # significance label
+    sig <- case_when(
+      ft$p.value <= 0.001 ~ "***",
+      ft$p.value <= 0.01  ~ "**",
+      ft$p.value <= 0.05  ~ "*",
+      TRUE ~ "" )
+    
+    arrow <- case_when(
+      direction == "Increase" ~ "↑",
+      direction == "Decrease" ~ "↓",
+      TRUE ~ "")
+    
+    fisher_results[[length(fisher_results) + 1]] <- data.frame(
+      treatment_cond = tr,
+      mega_cluster = mc,
+      p_value = ft$p.value,
+      odds_ratio = ft$estimate,
+      direction = direction,
+      sig_label = sig,
+      sig_label_arrow = paste0(sig, arrow))}}
+
+fisher_results <- do.call(rbind, fisher_results)
+```
+
+
+```{r}
+fisher_results_plot_comp <- fisher_results%>%
+  mutate(x= 1.5,
+         y = map2_dbl(treatment_cond, mega_cluster,
+                 ~ max(plot_df$yval[plot_df$treatment_cond == .x &
+                                     plot_df$mega_cluster == .y &
+                                     plot_df$view == "Composition (%)"]) * 1.05),
+         y_adj = case_when(
+           direction == "Increase" ~ y * 1.2,         
+           direction == "Decrease" ~ y * 0.9,         
+           TRUE ~ y * 1.02))
+
+fisher_results_plot_abs <- fisher_results%>%
+  mutate(x=1.5,
+         y = map2_dbl(treatment_cond, mega_cluster,
+                 ~ max(plot_df$yval[plot_df$treatment_cond == .x &
+                                     plot_df$mega_cluster == .y &
+                                     plot_df$view == "Absolute counts"]) * 1.05),
+         y_adj = case_when(
+           direction == "Increase" ~ y * 1.05,         
+           direction == "Decrease" ~ y * 0.8,         
+           TRUE ~ y * 1.02))
+
+my_colors <- c("Other" = "#999999", 
+               "Mega2" = "#8C30BF", 
+               "Mega1" = "#14A625")
+
+ggplot(composition_df,
+       aes(x = group, y = yval,
+           group = mega_cluster, color = mega_cluster)) +
+  geom_point(size = 3) +
+  geom_line(linewidth = 0.7) +
+  facet_wrap(~ treatment_cond, 
+             scales = "free_y",
+             labeller = as_labeller(c(
+               "CLDN7" = "siCLDN7",
+               "KRT13" = "siKRT13",
+               "Rac1" = "NSC23766",
+               "RhoA" = "Rhosin"))) +
+  labs(x = NULL, y = "Abundance (%)", color = "Mega cluster") +
+  scale_color_manual(values = my_colors) +
+  theme_classic()+
+  geom_text(
+    data = fisher_results_plot_comp,
+    aes(x = x, y = y_adj, label = sig_label, color=mega_cluster),
+    inherit.aes = FALSE,
+    size = 4)
+ggsave(file="inhib_fisher_abun.png", width=7, height=4, dpi=700)
+
+ggplot(absolute_df,
+       aes(x = group, y = yval,
+           group = mega_cluster, color = mega_cluster)) +
+  geom_point(size = 3) +
+  geom_line(linewidth = 0.7) +
+  facet_wrap(~ treatment_cond, 
+             scales = "free_y",
+             labeller = as_labeller(c(
+               "CLDN7" = "siCLDN7",
+               "KRT13" = "siKRT13",
+               "Rac1" = "NSC23766",
+               "RhoA" = "Rhosin"))) +
+  labs(x = NULL, y = "Counts", color = "Mega cluster") +
+  scale_color_manual(values = my_colors) +
+  theme_classic()+
+  geom_text(
+    data = fisher_results_plot_abs,
+    aes(x = x, y = y, label = sig_label, color=mega_cluster),
+    inherit.aes = FALSE,
+    size = 4)
+ggsave(file="inhib_fisher_count.png", width=7, height=4, dpi=700)
+
+```
+
+
+```{r}
+inhib_df<-controls_Fullabun%>%filter(sample %in% c("Rac1-1","Rac1-2","Rac1-3",
+                  "RhoA-1","RhoA-2","RhoA-3",
+                  "KRT13-1","KRT13-2","KRT13-3",
+                  "CLDN7-1","CLDN7-2","CLDN7-3"))
+
+inhib_df$barcode_status <- ifelse(inhib_df$sequence %in% og_targets$sequence, "Shared", "New")
+
+# Assuming df has barcode_status, sample, condition, count
+
+summary_df <- inhib_df %>%
+  group_by(sample, condition, barcode_status) %>%
+  summarize(total_count = sum(count), .groups = "drop") %>%
+  group_by(sample, condition) %>%
+  mutate(fraction = total_count / sum(total_count)) %>%
+  ungroup() %>%
+  group_by(condition, barcode_status) %>%
+  summarize(mean_fraction = mean(fraction),
+            sd_fraction = sd(fraction),
+            .groups = "drop")
+
+summary_df$condition <- factor(summary_df$condition, levels= c("Rac1","RhoA","CLDN7","KRT13"))
+summary_df$barcode_status <- factor(summary_df$barcode_status, levels = c("Shared", "New"))
+
+# Plot stacked bar with error bars or side-by-side bars
+
+ggplot(summary_df, aes(x = condition, y = mean_fraction, fill = barcode_status)) +
+  geom_bar(stat = "identity", position = position_dodge(width = 0.9)) +
+  geom_errorbar(aes(ymin = mean_fraction - sd_fraction,
+                    ymax = mean_fraction + sd_fraction),
+                width = 0.2, position = position_dodge(width = 0.9)) +
+  labs(y = "Mean fraction of invasive output", 
+       x="",
+       fill = "Barcode status") +
+  theme_minimal()
+```
+
+```{r}
+library(ComplexUpset)
+df_wide <- all_targets_df %>%
+  mutate(present = 1) %>%
+  pivot_wider(
+    names_from = set,
+    values_from = present,
+    values_fill = 0)
+
+# Remove sequence column for plotting
+df_for_plot <- df_wide %>% select(-sequence)
+names(df_for_plot)[names(df_for_plot) == "CLDN7"]  <- "siCLDN7"
+names(df_for_plot)[names(df_for_plot) == "KRT13"]  <- "siKRT13"
+
+desired_order <- c("Mega1","Mega2", "Rac1", "RhoA", "siKRT13", "siCLDN7")
+
+ComplexUpset::upset(
+  df_for_plot,
+  desired_order) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    strip.text.x = element_blank(),
+    axis.text.x.bottom = element_blank()) +
+  labs(
+    title = "",
+    x = "Conditions",
+    y = "Barcode Counts")
+
+ggsave(file="inhib_sharedBC_upset.png", width=7, height=4, dpi=300)
+
+```
+
+```{r}
+inhib_df<- inhib_df%>%filter(count >0 )
+
+parental_df <- controls_Fullabun %>%
+  filter(sample == "PT") %>%
+  ungroup() %>%
+  select(sequence, parental_Abundance = Abundance_per)
+
+merged_unique <- inhib_df %>%
+  group_by(condition, sequence) %>%
+  summarise(n_reps = n_distinct(sample),
+            .groups = "drop") %>%
+  left_join(parental_df, by = "sequence") %>%
+  mutate(parental_Abundance = ifelse(is.na(parental_Abundance) | parental_Abundance == 0,
+                                1e-5, parental_Abundance),
+         origin_cat = case_when(
+           parental_Abundance > 1 ~ "High-abundance (>1%)",
+           parental_Abundance >= 0.01 & parental_Abundance <= 1 ~ "Mid-abundance (0.01–1%)",
+           parental_Abundance < 0.01 ~ "Low-abundance (<0.01%)",
+           TRUE ~ "Low-abundance (<0.01%)"))
+
+set.seed(143) 
+
+merged_unique <- merged_unique %>%
+  mutate(parental_Abundance_plot = ifelse(is.na(parental_Abundance) | parental_Abundance == 0,
+      1e-5 * 10^runif(sum(is.na(parental_Abundance) | parental_Abundance == 0), min = 0, max = 2),
+      parental_Abundance),
+      parental_Abundance_plot_jitter = parental_Abundance_plot +
+        ifelse(parental_Abundance_plot < 0.01, runif(n(), min = 0, max = 0.002), 0))
+
+
+ggplot(merged_unique, aes( x = 1,
+                           y = parental_Abundance_plot_jitter,
+                           color = origin_cat,
+                           size = factor(n_reps))) +
+  geom_jitter(width = 0.15, alpha = 0.6, height=0.1) +
+  geom_hline(yintercept = 1, linetype = "dashed", color = "red") +
+  geom_hline(yintercept = 0.01, linetype = "dashed", color = "orange") +
+  scale_y_continuous(trans = pseudo_log_trans(sigma = 0.001),
+                     breaks = c(0, 0.01, 0.1,1), 
+                     labels = percent_format(scale = 1)) +
+  scale_size_manual(values = c("1" = 0.5, "2" = 1.5, "3" = 2.5),
+                    name = "# of replicates") +
+  scale_color_manual(values = c("High-abundance (>1%)" = "red",
+                                "Mid-abundance (0.01–1%)" = "orange",
+                                "Low-abundance (<0.01%)" = "gray50"),
+                     breaks = c("High-abundance (>1%)",
+                                "Mid-abundance (0.01–1%)",
+                                "Low-abundance (<0.01%)")) +
+  labs(x = NULL,
+       y = "Parental abundance (%)",
+       color = "",
+       title = "") +
+  theme_classic() +
+  theme(axis.text.x = element_blank(),axis.ticks.x = element_blank()) +
+  facet_wrap(~condition, 
+             scales = "free_x",
+             labeller = as_labeller(c(
+               "CLDN7" = "siCLDN7",
+               "KRT13" = "siKRT13",
+               "Rac1" = "Rac1",
+               "RhoA" = "RhoA")))
+
+ggsave(file="inhib_newBC_Parental_abun.png", width=7, height=4, dpi=300)
+
+```
+
+
+```{r}
+controls_fullabun_mega<-controls_Fullabun%>%
+  mutate(mega_cluster=case_when( 
+    sequence %in% target_barcodes1 ~"Mega1", 
+    sequence %in% target_barcodes2 ~"Mega2", 
+    TRUE ~ "Other")) %>% 
+  filter(mega_cluster != "Other") 
+
+df_controls_max <- controls_fullabun_mega %>%
+  filter(sample %in% c("Neg-1","Neg-2","Neg-3",
+                       "IV-1","IV-2","IV-3","IV-4","IV-5")) %>%
+  mutate(control_group = condition) %>%
+  group_by(control_group, mega_cluster, sequence) %>%
+  summarise(control_max = max(Abundance_per, na.rm = TRUE),
+            .groups = "drop")
+
+
+df_samples_agg <- controls_fullabun_mega %>%
+  filter(sample %in% c("Rac1-1","Rac1-2","Rac1-3",
+                       "RhoA-1","RhoA-2","RhoA-3",
+                       "KRT13-1","KRT13-2","KRT13-3",
+                       "CLDN7-1","CLDN7-2","CLDN7-3")) %>%
+  mutate(
+    plot_condition = case_when(
+      condition == "CLDN7" ~ "siCLDN7",
+      condition == "KRT13" ~ "siKRT13",
+      condition == "Rac1"  ~ "Rac1",
+      condition == "RhoA"  ~ "RhoA"),
+    control_group = case_when(
+      condition %in% c("CLDN7","KRT13") ~ "Neg",
+      condition %in% c("Rac1","RhoA")   ~ "Inv")) %>%
+  group_by(plot_condition, control_group, mega_cluster, sequence) %>%
+  summarise(
+    Abundance_mean = mean(Abundance_per, na.rm = TRUE),
+    Abundance_sd   = sd(Abundance_per, na.rm = TRUE),
+    .groups = "drop")
+
+df_pairs_max <- df_samples_agg %>%
+  left_join(df_controls_max, by = c("control_group","mega_cluster","sequence"))
+
+df_plot_final <- df_pairs_max %>%
+  group_by(plot_condition, control_group, mega_cluster) %>%
+  summarise(
+    control_val = mean(control_max),
+    sample_val  = mean(Abundance_mean),
+    .groups = "drop")
+
+ggplot() +
+  geom_segment(data = df_pairs_max,
+               aes(x = "Control", xend = "Sample",
+                   y = control_max, yend = Abundance_mean,
+                   color = mega_cluster),
+               size = 0.4, alpha = 0.5) +
+  geom_segment(data = df_plot_final,
+               aes(x = "Control", xend = "Sample",
+                   y = control_val, yend = sample_val,
+                   color = mega_cluster),
+               size = 1.2) +
+  geom_point(data = df_plot_final,
+             aes(x = "Control", 
+                 y = control_val, 
+                 color = mega_cluster),
+             size = 4) +
+  geom_point(data = df_plot_final,
+             aes(x = "Sample", 
+                 y = sample_val, 
+                 color = mega_cluster),
+             size = 4) +
+  facet_wrap(~plot_condition, ncol = 2, scales = "free_y") +
+  scale_color_manual(values = c("Mega1" = "#14A625",
+                                "Mega2" = "#8C30BF"),
+                     name = "Target group") +
+  theme_minimal() +
+  theme(
+    strip.text = element_text(size = 10, face = "bold"),
+    axis.title.x = element_blank()) +
+  scale_x_discrete(limits = c("Control","Sample")) +
+  ylab("Percent Abundance")
+```
+
+
+
+```{r}
+# Invasion rates of treated populations based off confluence time
+parental_invasion_rate <- 2.46       
+parental_doubling_time <- 20.7          
+
+iv_invasion_rates <- c(3.99, 5.58, 2.9, 4.15, 4.01) 
+
+# One row per treatment; confluence time is time to reach confluence post-invasion
+tx_confluence <- tibble::tribble(
+  ~treatment,  ~confluence_time_h,
+  "siCLDN7",    144, 
+  "siCLDN7",    140, 
+  "siCLDN7",    132, 
+  "siKRT13",    168,
+  "siKRT13",    156,
+  "siKRT13",    160,
+  "NSC23766",   192,
+  "NSC23766",   184,
+  "NSC23766",   190,
+  "Rhosin",     192,
+  "Rhosin",     190,
+  "Rhosin",     180)
+
+cond_order<- c("HCC1806", "Inv","siCLDN7","siKRT13","NSC23766","Rhosin")
+
+# GAII for treatments using parental doubling time
+# GAII_Tx = (parental_doubling_time / confluence_time_Tx) / parental_invasion_rate
+# Parental GAII = 1 by definition; larger = more invasive output after growth normalization
+gaii_hcc<- tibble(
+  condition="HCC1806",
+  gaii=rep(1, length(iv_invasion_rates)))
+
+gaii_inv<- tibble(
+  condition="Inv",
+  gaii= iv_invasion_rates/parental_invasion_rate)
+
+gaii_tx <- tx_confluence %>%
+  mutate(
+    condition=treatment,
+    gaii= (parental_doubling_time / confluence_time_h) / parental_invasion_rate)%>%
+  select(condition,gaii)
+
+
+gaii_df<- bind_rows(gaii_hcc,gaii_inv,gaii_tx)%>%
+  mutate(condition = factor(condition, levels=cond_order))%>%
+  arrange(condition)
+
+gaii_df
+
+
+#stats
+summary_df<- gaii_df %>%
+  group_by(condition) %>%
+  summarise(n= dplyr::n(),
+            mean= mean(gaii, na.rm=TRUE),
+            sd= sd(gaii),
+            .groups = "drop")
+summary_df
+
+#anova and t tests
+res.aov<-aov(gaii~ condition, data=gaii_df)
+print(summary(res.aov))
+
+pw_all<-pairwise.t.test(gaii_df$gaii, gaii_df$condition, p.adjust.method = "BH")
+print(pw_all)
+```
+```{r}
+colors=c("#EFC000FF","#003C67FF", "#C20095","#9100C2","#00CC99","#008033")
+compare_groups <- list(c('HCC1806','Inv'),
+                       c("HCC1806", "siCLDN7"),
+                       c('HCC1806','siKRT13'),
+                       c("HCC1806","NSC23766"),
+                       c("HCC1806","Rhosin"))
+
+y_top <-1.8
+step  <- 0.1 * y_top
+label_y <- seq(from = y_top + step, by = step, length.out = length(compare_groups))
+
+ggplot(gaii_df, aes(x = condition, y = gaii, fill=condition)) +
+  stat_summary(fun = mean, geom = "col", width = 0.7,show.legend = FALSE) +
+  stat_summary(fun.data = mean_se, geom = "errorbar", width = 0.2, linewidth = 0.5) +
+  geom_hline(yintercept = 1, linetype = 2) +
+  stat_compare_means(
+    comparisons = compare_groups,
+    method = "t.test",
+    p.adjust.method = "BH",
+    label = "p.signif",
+    label.y = label_y,
+    hide.ns = FALSE) +
+  labs(x = "", y = "Growth-Adjusted Invasion Index (GAII)") +
+  theme_classic(base_size = 12)+
+  scale_fill_manual(values = colors)+
+  scale_y_continuous(limits = c(0, 2.99),
+                     expand = expansion(mult = c(0, 0)))
+ggsave(file="inhib_gaii_v3.png", width=7, height=4, dpi=700)
+```
+
+
+
+
+
+

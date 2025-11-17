@@ -1,0 +1,16 @@
+[extract]
+input = "mergedfastqs"
+threads = 15
+ratio = 3
+distance = 1
+filter_count = 100
+output = "outs"
+pipeline = "pipeline"
+error = 0.1
+length = 20
+upstream_adapter = "ATCTTGTGGAAAGGACGAAACACCG"
+downstream_adapter = "GTTTTAGAGCTAGAAATAGCAAGTT"
+quality = 30
+unqualified_percent = 20
+offset = 1
+# fastp_args =

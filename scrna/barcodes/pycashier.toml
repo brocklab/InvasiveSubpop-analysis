@@ -1,0 +1,5 @@
+[scrna]
+input = "data/sams"
+threads = 40
+pipeline = "data/pipe-pycashier"
+output = "data/outs-pycashier"

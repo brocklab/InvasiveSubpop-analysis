@@ -1,0 +1,111 @@
+from pathlib import Path
+
+
+configfile: "config.yml"
+
+
+cellranger_outs_parent = Path(config["cellranger_outs"])
+samples = config["samples"]
+sams = [f"data/sams/{sample}_unmapped.sam" for sample in samples.keys()]
+bams = [f"data/raw/bams/{sample}_possorted_genome_bam.bam" for sample in samples.keys()]
+outs = [
+    f"data/outs-pycashier/{sample}_unmapped.cell_record_labeled.barcode.tsv"
+    for sample in samples
+]
+
+
+def get_bam_path(wildcards):
+    return str(cellranger_outs_parent
+               / config["samples"][wildcards.sample]["pool"] 
+               / "outs" 
+               / "per_sample_outs"
+               / wildcards.sample
+               / "count"
+               / "sample_alignments.bam"
+            )
+
+rule all:
+    input:
+        "data/combinded-clustered-n_umi-counts.csv"
+
+
+rule link:
+    input:
+        get_bam_path,
+    output:
+        "data/raw/bams/{sample}_possorted_genome_bam.bam"
+    shell:
+        "ln -s {input} {output}"
+
+
+rule mksam:
+    input:
+        "data/raw/bams/{sample}_possorted_genome_bam.bam",
+    output:
+        "data/sams/{sample}_unmapped.sam",
+    params:
+        threads=config["samtools_threads"],
+    shell:
+        "samtools view -f 4 -@ {params.threads} {input} > {output}"
+
+
+rule barcodes:
+    input:
+        sams,
+    output:
+        outs,
+    shell:
+        "pycashier scrna -c pycashier.toml"
+
+
+rule cell_barcodes:
+    input:
+        config["cellranger_barcodes_path"],
+    output:
+        "data/cellranger/barcodes.tsv",
+        "data/cell-barcode-allowlist.tsv",
+    shell:
+        """
+        mkdir -p data/cellranger/
+        zcat {input} > data/cellranger/barcodes.tsv
+        python scripts/make_cell_barcode_allowlist.py
+        """
+
+
+rule combine:
+    input:
+        outs,
+    output:
+        "data/combined-raw-counts.tsv",
+    shell:
+        "python scripts/combine_counts.py"
+
+
+rule collapse:
+    input:
+        "data/cell-barcode-allowlist.tsv",
+        "data/combined-raw-counts.tsv",
+    output:
+        f"data/combined-collapsed-counts-len{config['pre_cluster_min_len']}.tsv",
+        "data/cluster/collapsed-lineages.txt",
+        "data/combined-filtered-counts.tsv",
+    shell:
+        "python scripts/collapse_lineages.py {config[pre_cluster_min_len]}"
+
+
+rule cluster:
+    input:
+        "data/cluster/collapsed-lineages.txt",
+    output:
+        f"data/cluster/clustered-lineages.r{config['ratio']}d{config['distance']}.tsv",
+    shell:
+        "starcode -i {input} -r {config[ratio]} -d {config[distance]} --print-clusters > {output}"
+
+rule postcluster:
+    input:
+        f"data/cluster/clustered-lineages.r{config['ratio']}d{config['distance']}.tsv",
+        f"data/combined-collapsed-counts-len{config['pre_cluster_min_len']}.tsv",
+    output:
+        "data/combinded-clustered-n_umi-counts.csv"
+    shell:
+        "python scripts/post_cluster.py"

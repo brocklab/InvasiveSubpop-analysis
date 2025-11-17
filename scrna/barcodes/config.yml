@@ -1,0 +1,38 @@
+pre_cluster_min_len: 17
+ratio: 3
+distance: 3
+samtools_threads: 20
+
+cellranger_barcodes_path: ../data/JA23097/JA23097-HCC1806/outs/count/filtered_feature_bc_matrix/barcodes.tsv.gz
+
+samples: 
+  "HCC1806-C3":
+    pool: "JA23097-INV"
+    index: 4
+  "HCC1806-PT":
+    pool: "JA23097-PT-B2"
+    index: 1
+  "HCC1806-B2":
+    pool: "JA23097-PT-B2"
+    index: 2
+  "HCC1806-B3":
+    pool: "JA23097-INV"
+    index: 3
+  "HCC1806-D2":
+    pool: "JA23097-INV"
+    index: 5
+  "HCC1806-D3":
+    pool: "JA23097-INV"
+    index: 6
+
+cellranger_outs: ../scrna
+
+
+# ./JA23097-INV/outs/multi/count/unassigned_alignments.bam
+# ./JA23097-INV/outs/per_sample_outs/HCC1806-C3/count/sample_alignments.bam
+# ./JA23097-INV/outs/per_sample_outs/HCC1806-D3/count/sample_alignments.bam
+# ./JA23097-INV/outs/per_sample_outs/HCC1806-B3/count/sample_alignments.bam
+# ./JA23097-INV/outs/per_sample_outs/HCC1806-D2/count/sample_alignments.bam
+# ./JA23097-PT-B2/outs/multi/count/unassigned_alignments.bam
+# ./JA23097-PT-B2/outs/per_sample_outs/HCC1806-PT/count/sample_alignments.bam
+# ./JA23097-PT-B2/outs/per_sample_outs/HCC1806-B2/count/sample_alignments.bam

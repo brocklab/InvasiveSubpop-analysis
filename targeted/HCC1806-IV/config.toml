@@ -1,0 +1,6 @@
+[extract]
+input = "mergedfastqs"
+threads = 15
+ratio = 4
+distance = 4
+filter_count = 100

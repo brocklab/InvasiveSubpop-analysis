@@ -1,0 +1,519 @@
+---
+title: "v4_hcc1806IV_barcodes"
+author: "CDS"
+date: "2025-02-11"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(dplyr)
+library(tidyverse)
+library(ggthemes)
+library(ggpubr)
+library(ggplot2)
+library(gtools)
+library(reshape2)
+library(corrplot)
+library(lsa)
+library(ggsci)
+library(RColorBrewer)
+library(purrr)
+```
+
+```{r}
+# Import barcoded HCC1806 IV populations
+barcoded_hcc1806IV <- read_tsv('/stor/work/Brock/Caro/barcoded-hcc1806-analysis/targeted/HCC1806-IV/combined.tsv')
+
+# Import barcoded PT population
+barcoded_pt <- read_tsv("/stor/work/Brock/Caro/barcoded-hcc1806-analysis/targeted/HCC1806-PT/outs/CD7.q30.barcodes.r3d1.min100_off1.tsv", col_names=FALSE)
+colnames(barcoded_pt)<-c("sequence","count")
+barcoded_pt<-barcoded_pt%>%mutate(sample= "PT")
+
+# Rename samples
+barcoded_hcc1806IV$sample[barcoded_hcc1806IV$sample=='HCC1806-IVB2'] = 'B2'
+barcoded_hcc1806IV$sample[barcoded_hcc1806IV$sample=='HCC1806-IVB3'] = 'B3'
+barcoded_hcc1806IV$sample[barcoded_hcc1806IV$sample=='HCC1806-IVC3'] = 'C3'
+barcoded_hcc1806IV$sample[barcoded_hcc1806IV$sample=='HCC1806-IVD2'] = 'D2'
+barcoded_hcc1806IV$sample[barcoded_hcc1806IV$sample=='HCC1806-IVD3'] = 'D3'
+
+#Color palette 
+colors=c("#0073C2FF", "#868686FF","#003C67FF","#7AA6DCFF","#4A6990FF","#EFC000FF")
+```
+
+```{r}
+#combine both datasets
+bc_HCC1806<-rbind(barcoded_pt,barcoded_hcc1806IV)
+
+```
+
+We are shifting the format of the barcode information to a long style where the lineages are as rows and the samples are as the columns
+```{r}
+names=c('B2','B3','C3','D2','D3',"PT") 
+bcSampleList = list()
+for(sample in names){
+  bcSample = bc_HCC1806[bc_HCC1806$sample==sample,]
+  bcSample = bcSample[c('sequence', 'count')]
+  colnames(bcSample) = c('BC', 'Count')
+  bcSampleList[[sample]] = bcSample
+}
+
+#df_IVFull contains all the barcodes and NA's are turned to 0
+df_IVFull = Reduce(function(x,y) merge(x,y, by="BC", all=TRUE), bcSampleList)
+rownames(df_IVFull) = df_IVFull$BC
+colnames(df_IVFull) = c('BC', names)
+df_IVFull[is.na(df_IVFull)] = 0
+df_IVFull$BC = NULL
+```
+
+
+Going to create another df where we are removing barcodes that do not meet our threshold
+```{r}
+#Taking out barcodes in ALL samples where they aren't 0.01 percent of the population
+
+df_per=apply(df_IVFull,2,function(x) x/sum(x)*100) #find percent abundance for all barcodes in a sample
+max_per=apply(df_per,1,max) #find the max percent of each barcode
+
+max_per_threshold=max_per[max_per>=0.01]  #determine which barcodes are greater than threshold
+bcKeep=names(max_per_threshold)
+
+IVFull=df_IVFull[rownames(df_IVFull) %in% bcKeep,] #remove low percent barcodes
+```
+
+```{r}
+#Create full abundance datset with all samples
+Full_t<-t(IVFull)
+Full_t<- as.data.frame(Full_t)
+Full_t<- tibble::rownames_to_column(Full_t, "sample")
+
+hcc1806_IVFull<- Full_t %>% pivot_longer(!sample, names_to = "sequence", values_to = "count")
+
+hcc1806_IVFull_abun<- hcc1806_IVFull %>% group_by(sample)%>% mutate(Abundance= count/sum(count))%>% mutate(Abundance_per= Abundance*100)
+```
+
+```{r}
+# Number of reads
+numReads = as.data.frame(apply(IVFull,2,sum))
+colnames(numReads) = 'sum'
+numReads$category = factor(c(names))
+
+#looking at num of lineages in each sample
+numLineage = as.data.frame(apply(IVFull>0,2,sum))
+colnames(numLineage) = 'sum'
+numLineage$category = factor(c(names))
+```
+
+```{r}
+#Number of reads for 5 IV pops and PT 
+
+numReads_test<-numReads%>%
+  mutate(pop = case_when(category %in% c("B2","B3","C3","D2","D3") ~ "Inv",
+                         category %in% c("PT")~ "Pt"))%>%arrange(factor(pop, levels=c("Pt","Inv")))
+numReads_test %>% 
+  ggplot(aes(x=factor(pop, level=c("Pt","Inv")),y=sum,fill=category))+
+  geom_dotplot(binaxis='y', stackdir='center',position = position_dodge(width=0.9),
+               dotsize=1,show.legend = FALSE)+
+  labs(x="",y="Number of Reads")+
+  theme_classic()+
+  scale_fill_manual(values = colors)+
+  scale_x_discrete(labels=c("Pt"="HCC1806", "Inv"="Inv"))+
+  theme(axis.text.x = element_text( size=10),
+        axis.text.y = element_text(size=10),
+        axis.title.x = element_text(size=14, vjust= 0),
+        axis.title.y= element_text(size=14))
+
+#ggsave(file="hcc1806-numReads.png", width=2, height=4, dpi=300) 
+```
+
+```{r}
+numLin_test<-numLineage%>%
+  mutate(pop = case_when(category %in% c("B2","B3","C3","D2","D3") ~ "Inv",
+                         category %in% c("PT")~ "Pt"))%>%arrange(factor(pop, levels=c("Pt","Inv")))
+
+numLin_test%>%ggplot(aes(x=factor(pop, level=c('Pt', 'Inv')),y=sum, fill=category))+ 
+  geom_dotplot(binaxis='y', stackdir='center', position = position_dodge(width = 0.9), show.legend = FALSE)+
+  labs(x="", y='Number of Unique Barcodes')+ 
+  theme_classic()+
+  scale_x_discrete(labels=c("Pt" = "HCC1806", "Inv"="Inv"))+
+  scale_fill_manual(values = colors)+
+  theme(axis.text.x = element_text( size=10),
+        axis.text.y = element_text(size=10),
+        axis.title.y= element_text(size=11))
+  
+
+ggsave(file="hcc1806-numLineages.png", width=2, height=4, dpi=700)
+```
+
+###Diversity and similarity of populations
+```{r}
+#Cosine Similarity between selected IV and PT Populations
+cos_df<- hcc1806_IVFull %>%
+  pivot_wider(names_from = sample, values_from = count, values_fill = 0) %>%
+  arrange(sample) %>% 
+  remove_rownames %>% 
+  column_to_rownames(var="sequence")
+
+cos_mat<-as.matrix(cos_df)
+cosIV_PT<-cosine(cos_mat)
+
+#GGPlot for Cosine
+CosMelt_IV_PT<- melt(cosIV_PT)
+
+CosPlot<-ggplot(data = CosMelt_IV_PT, aes(Var1, Var2, fill = value))+
+  geom_tile() +
+  scale_fill_distiller(palette = "OrRd",direction = 1, name="Cosine Similarity \nValue")+
+  theme_void()+ 
+  theme(axis.text.x = element_text(angle=90,vjust = 0.5, hjust = 1, size=14), 
+        axis.text.y = element_text(vjust = .5, hjust = 1, size=14))+
+  coord_fixed()+
+  geom_text(aes(label = sprintf("%0.2f", value)), color = "black", size = 4)+
+  ylab("")+
+  xlab("")+
+  scale_x_discrete(labels=c("B2" = "Inv-1", "B3" = "Inv-2","C3" = "Inv-3", "D2"="Inv-4","D3"="Inv-5", "PT"="HCC1806"))+
+  scale_y_discrete(labels=c("B2" = "Inv-1", "B3" = "Inv-2","C3" = "Inv-3", "D2"="Inv-4","D3"="Inv-5", "PT"="HCC1806"))
+
+CosPlot
+ggsave(file="hcc1806_iv_cosine.png", width=7, height=4, dpi=700)
+```
+
+```{r}
+# compute shannon diversity index
+shannon <- function(df,population)
+  { 
+  df<- df%>%filter(sample==population)%>%ungroup()%>%filter(count>0)
+  SI <- -sum( df$Abundance*log(df$Abundance)) 
+  EV <- SI/log(nrow(df))
+  return(c(SI,EV))
+  }
+```
+
+
+```{r}
+shannon_PT<- shannon(hcc1806_IVFull_abun, "PT")
+shannon_IV1<- shannon(hcc1806_IVFull_abun,"B2")
+shannon_IV2<- shannon(hcc1806_IVFull_abun,"B3")
+shannon_IV3<- shannon(hcc1806_IVFull_abun,"C3")
+shannon_IV4<- shannon(hcc1806_IVFull_abun,"D2")
+shannon_IV5<- shannon(hcc1806_IVFull_abun,"D3")
+```
+
+
+```{r}
+si_ev<- cbind(shannon_PT,shannon_IV1,shannon_IV2,shannon_IV3,shannon_IV4,shannon_IV5)
+si_ev<-as.data.frame(t(si_ev))
+names(si_ev)<- c("Shannon","Evenness")
+si_ev <- tibble::rownames_to_column(si_ev, "Sample")
+si_ev%>%filter(Sample != "shannon_PT")%>%summarise(shannon=mean(Shannon), even=mean(Evenness))
+```
+```{r}
+si_ev_test<-si_ev%>%
+  mutate(pop = case_when(Sample %in%
+                           c("shannon_IV1","shannon_IV2",
+                             "shannon_IV3","shannon_IV4",
+                             "shannon_IV5") ~ "Inv",
+                         Sample %in% c("shannon_PT")~ "PT"))%>%
+  arrange(factor(pop, levels=c("PT","Inv")))
+
+si_ev_test%>%ggplot(aes(x=factor(pop, level=c('PT', 'Inv')),y=Shannon, fill=Sample))+ 
+  geom_dotplot(binaxis='y', stackdir='center', position = position_dodge(width = 0.9), show.legend = FALSE)+
+  labs(x="", y='Shannon')+ 
+  theme_classic()+
+  scale_x_discrete(labels=c("PT" = "HCC1806", "Inv"="Inv"))+
+  scale_fill_manual(values = colors)+
+  theme(axis.text.x = element_text( size=10),
+        axis.text.y = element_text(size=10),
+        axis.title.y= element_text(size=11))
+
+#ggsave(file="hcc1806-Shannon.png", width=2, height=4, dpi=300)
+```
+
+
+```{r}
+si_ev_test%>%ggplot(aes(x=factor(pop, level=c('PT', 'Inv')),y=Evenness, fill=Sample))+ 
+  geom_dotplot(binaxis='y', 
+               stackdir='center', 
+               position = position_dodge(width = 0.9), show.legend = FALSE)+
+  labs(x="", y='Evenness')+ 
+  theme_classic()+
+  scale_x_discrete(labels=c("PT" = "HCC1806", "Inv"="Inv"))+
+  scale_fill_manual(values = colors)+
+  theme(axis.text.x = element_text( size=10),
+        axis.text.y = element_text(size=10),
+        axis.title.y= element_text(size=11))
+#ggsave(file="hcc1806-Evenness.png", width=2, height=4, dpi=300)
+```
+
+```{r}
+hcc1806_IVFull_abun%>%
+  arrange(factor(sample, levels=c("PT","B2","B3","C3","D2","D3")))%>%
+  ggplot(aes(x=factor(sample, levels=c("PT","B2","B3","C3","D2","D3")), 
+             y=Abundance_per, 
+             fill=as.factor(sequence))) +
+  geom_bar(stat = "identity", color='black', linewidth=0.1)+
+  labs(x="", y='Percent Abundance')+
+  theme_classic()+
+  theme(legend.position = 'none')+
+  scale_x_discrete(labels=c("B2" = "Inv-1", 
+                            "B3" = "Inv-2",
+                            "C3" = "Inv-3", 
+                            "D2"="Inv-4",
+                            "D3"="Inv-5",
+                            "PT"= "HCC1806"))
+```
+
+```{r}
+hcc1806_IVFull_abun%>%filter(sample=="PT")%>% ggplot(aes(x=Abundance_per, color=sample)) + geom_histogram(fill="white", position = 'dodge')+ylab("Frequency")+xlab("Percent Abundance")+theme_minimal()+theme(legend.position = "none")+ggtitle("HCC1806 Barcode Library Frequency")
+
+```
+
+```{r}
+library(ggVennDiagram)
+
+get_barcode<-function(population){
+  bar_list<-hcc1806_IVFull%>%filter(sample == population)%>%
+    ungroup()%>%
+    filter(count>0)%>%
+    pull(sequence)%>%
+    unique()
+   return(bar_list) 
+}
+
+inv1_list<-get_barcode("B2")
+inv2_list<-get_barcode("B3")
+inv3_list<-get_barcode("C3")
+inv4_list<-get_barcode("D2")
+inv5_list<-get_barcode("D3")
+
+inv_barcodes <- list(
+  Inv1   = inv1_list,
+  Inv2   = inv2_list,
+  Inv3  = inv3_list,
+  Inv4  = inv4_list,
+  Inv5  = inv5_list)
+
+ggVennDiagram(
+    inv_barcodes,
+    label = "count",
+    label_size = 3.5,
+    label_alpha = 0.6,
+    label_color = "black") +
+    ggtitle("Shared Barcodes Across Invasive pops") +
+    theme(legend.position = "none")
+
+combine_list<-c(inv1_list,inv2_list,inv3_list,inv4_list,inv5_list)
+unique_list<-unique(combine_list)
+length(unique_list)
+```
+
+
+
+###Looking at shared barcodes
+```{r}
+#Determine how many times a barcode is shared between invasive populations
+same_IVpops<- hcc1806_IVFull%>%filter(sample %in% c("B2","B3","C3","D2","D3"))%>%
+  pivot_wider(names_from = sequence, values_from = count, values_fill = 0) %>%arrange(sample)
+
+same_IVpops<-as.data.frame(same_IVpops)
+rownames(same_IVpops)=same_IVpops$sample
+same_IVpops<-same_IVpops[-1]
+
+same_IVpops[same_IVpops > 0]<- 1
+sameIVdf <- data.frame(Samples = row.names(same_IVpops), same_IVpops)
+
+sameIVdf<- sameIVdf%>%pivot_longer(!Samples, names_to = "Seq", values_to = "Counts")%>% group_by(Samples)%>% mutate(Per_Abund=Counts/sum(Counts))%>% ungroup()%>%group_by(Seq)%>%mutate(SharedRep= sum(Counts)-1)
+
+sameIVdf$SharedRep<-factor(sameIVdf$SharedRep, levels = c("4","3","2","1","0"))
+sameIVdf<-na.omit(sameIVdf)
+names(sameIVdf)[names(sameIVdf) == "Counts"]  <- "Present"
+names(sameIVdf)[names(sameIVdf) == "Samples"] <- "sample"
+names(sameIVdf)[names(sameIVdf) == "Seq"]     <- "sequence"
+sameIVdf%>%group_by(sample)%>%arrange(-Per_Abund)
+```
+
+
+```{r}
+#These 5 populations share 9 barcodes
+sharedBC_iv<-sameIVdf%>%filter(SharedRep==4)%>%distinct(sequence)%>%pull()
+
+```
+
+```{r}
+#Add in Abundance information to the shared barcodes df
+sameHCC1806IV<-hcc1806_IVFull_abun%>%filter(sample %in% c("B2","B3","C3","D2","D3"))
+sameHCC1806IV<- na.omit(sameHCC1806IV)
+
+merged_sameIV<-merge(sameIVdf, sameHCC1806IV, by.x=c("sample","sequence"), by.y=c("sample","sequence"))
+merged_sameIV<- na.omit(merged_sameIV)
+merged_sameIV
+```
+
+```{r}
+#Shared barcodes, only looking at total unique ones
+my_colors<-brewer.pal(9, "Oranges")[7:3]
+sameIVdf%>%ggplot( aes(fill=SharedRep, y=Per_Abund*100, x=sample, color=SharedRep)) + 
+  geom_bar(position="fill", stat="identity")+
+  ylab("Percent of Total Unique Barcodes")+
+  scale_fill_manual(values = my_colors, name="Shared Barcodes")+
+  scale_color_manual(values = my_colors, name="Shared Barcodes")+
+  scale_y_continuous(labels = function(x) paste0(x*100),expand = c(0, 0)) +
+  theme_classic()+
+  xlab("")+
+  theme(axis.title= element_text(size=12), 
+        axis.text =element_text(size=10))+
+  scale_x_discrete(labels=c("B2" = "Inv-1", 
+                            "B3" = "Inv-2",
+                            "C3" = "Inv-3", 
+                            "D2"="Inv-4",
+                            "D3"="Inv-5"))
+ggsave(file="hcc1806IV_sharedBC_unique.png", width=7, height=4, dpi=700)
+```
+
+```{r}
+#Total abundance of shared barcodes
+merged_sameIV%>% 
+  ggplot( aes(fill=SharedRep, y=Abundance_per*100, x=sample, color=SharedRep)) +
+  geom_bar(position="fill", stat="identity")+
+  ylab("Percent of Total Population")+
+  scale_fill_manual(values = my_colors, name="Shared Barcodes")+
+  scale_color_manual(values = my_colors, guide="none")+
+  scale_y_continuous(labels = function(x) paste0(x*100),expand = c(0, 0)) +
+  theme_classic()+
+  xlab("")+
+  theme(axis.title= element_text(size=12), 
+        axis.text =element_text(size=10))+
+  scale_x_discrete(labels=c("B2" = "Inv-1", "B3" = "Inv-2","C3" = "Inv-3", "D2"="Inv-4","D3"="Inv-5"))
+
+ggsave(file="hcc1806IV_sharedBC_abun.png", width=7, height=4, dpi=700)
+
+
+```
+
+```{r}
+# Looking at Abundance of each shared BC in the starting population
+seq_IVrep<-sameIVdf%>%ungroup()%>%group_by(sequence)%>%
+  mutate(rep_counts=sum(Present))%>%ungroup()%>%distinct(sequence, .keep_all=TRUE)%>%dplyr::select(sequence, rep_counts)
+
+pt_abun<-hcc1806_IVFull_abun%>%filter(sample=="PT")
+
+pt_abun_rep<-pt_abun%>%left_join(seq_IVrep, by="sequence")%>%
+  mutate(rep_counts=replace_na(rep_counts,0),
+         is_observed=sequence %in% sharedBC_iv)
+
+pt_abun_rep%>%ggplot(aes(x=Abundance_per, y=rep_counts))+
+  geom_point(color="gray60")+
+  geom_point(data=filter(pt_abun_rep, is_observed), color="red", size=2)+
+  theme_minimal()
+
+```
+
+
+```{r}
+#top lineages found from scRNA seq data that composes 80% of the invasive population in that sequencing run 
+toplins=list('TGAGCTCAGGAGGTGCACGA',
+ 'TGTCGTCGGCGTAGCCAACC',
+ 'CCTTTTCATTTTATCATAAA',
+ 'TTCATTATGTCGGTCAGTCG',
+ 'GAGATATAAATGGACCTTGG',
+ 'GGGGGCTCAACTTGTAACAG',
+ 'AAATGCAGTTAATCCAAAGG',
+ 'GTAGGCCGGGAAGTCACGTT',
+ 'GTATGAACAGGCGCGAGTTG',
+ 'AGCTTTACTAGGAGGTTCCA',
+ 'TTAGTTGCATGTTGGGTGTT',
+ 'TTCTGAACTGATATACCTAA',
+ 'CAGAGGTGCTAATTAATGGT',
+ 'TTCAATTCTGTAAACGGACT',
+ 'CAAGTACGGTGGACGAGTCA')
+```
+
+
+
+```{r}
+#Looking at change in abundance for the shared linages found in Targeted Sequencing
+order<-c("PT","IV")
+hcc1806_IVFull_abun%>% filter(sequence %in% sharedBC_iv)%>%
+  mutate(Status= if_else(sample=="PT",'PT','IV'))%>%
+  ggplot(aes(x=Status, y=Abundance_per, color=sample))+
+  geom_point(position = position_dodge(width = 0.25))+
+  scale_color_manual(values = colors,name="Sample")+
+  facet_wrap(~sequence, ncol=5, scales = "free_y")+
+  scale_x_discrete(limits=order)+
+  theme(strip.text = element_text(size=3.5))+
+  xlab("")+
+  ylab("Percent Abundance")
+
+#ggsave(file="test.png", width=6, height=4, dpi=300)
+```
+
+```{r}
+#Looking at change in abundance for the top lineages found in scRNA sequencing
+order<-c("PT","IV")
+hcc1806_IVFull_abun%>% filter(sequence %in% toplins)%>%
+  mutate(Status= if_else(sample=="PT",'PT','IV'))%>%
+  ggplot(aes(x=Status, y=Abundance_per, color=sample))+
+  geom_point(position = position_dodge(width = 0.25))+
+  scale_color_manual(values = colors,name="Sample")+
+  facet_wrap(~sequence, ncol=5, scales = "free_y")+
+  scale_x_discrete(limits=order)+
+  theme(strip.text = element_text(size=3.5))+
+  xlab("")+
+  ylab("Percent Abundance")
+
+#ggsave(file="test.png", width=6, height=4, dpi=300)
+```
+
+```{r}
+#### Random migration simulation
+set.seed(222)
+
+iv_sizes<-hcc1806_IVFull_abun%>%
+  filter(sample!="PT")%>% filter(count>0)%>%
+  group_by(sample)%>%
+  summarize(n=n())
+
+parental_df<-hcc1806_IVFull_abun%>%filter(sample=="PT")
+replicate_size<-iv_sizes$n
+n_simulations<-10000
+observed_shared<-9
+
+#simulation function
+simulate_shared_barcodes<-function(parent_df, sizes){
+  replicates<-mapply(function(n) {
+    sample(parental_df$sequence,
+           size=n,
+           replace=TRUE,
+           prob=parental_df$Abundance)%>%unique()
+  }, sizes, SIMPLIFY = FALSE)
+  
+  Reduce(intersect, replicates)%>%length()
+}
+
+#run simulation
+shared_counts<- replicate(n_simulations, simulate_shared_barcodes(parental_df, replicate_size))
+
+#results
+p_val<- mean(shared_counts >= observed_shared)
+z_score <- (observed_shared - mean(shared_counts)) / sd(shared_counts)
+
+print(paste("P-value from simulation:", p_val))
+print(paste("Z-score of observed overlap:", round(z_score, 2)))
+
+#plot
+sim_df<-data.frame(shared_barcodes=shared_counts)
+
+sim_df%>%ggplot(aes(x=shared_barcodes))+
+  geom_histogram(binwidth = 1, fill="skyblue", color="black")+
+  geom_vline(xintercept = observed_shared, 
+             color="red", 
+             linetype="dashed", 
+             linewidth=1.2)+
+  scale_x_continuous(breaks=seq(0,10,2))+
+  coord_cartesian(xlim=c(0,10))+
+  labs(title="Null distribution of shared barcodes across replicates",
+       x="Number of Shared Barcodes",
+       y="Frequency")+
+  theme_minimal(base_size = 10)
+ggsave(file="hcc1806IV_ranMig.png", width=7, height=4, dpi=700)
+```
+
+
